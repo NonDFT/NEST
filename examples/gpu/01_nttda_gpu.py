@@ -27,7 +27,8 @@ mol = gto.M(
     basis="6-31g",
     spin=2
 )
-mf = mol.ROKS(xc='CAM-B3LYP').to_gpu().density_fit()  # currently, aocscf is not supported
+# For DF-AOCSCF, call average_occ() on the ROKS reference before to_gpu().
+mf = mol.ROKS(xc='CAM-B3LYP').to_gpu().density_fit()
 mf.kernel()
 
 td = NTTDA(mf).set(deltaS=-1, nstates=3).run()

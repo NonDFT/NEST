@@ -71,6 +71,48 @@ class KnownValues(unittest.TestCase):
     def test_cam_b3lyp_gradient(self):
         self._check_gradient('CAM-B3LYP', -1)
 
+    def test_newton_average_occupation_dispersion_reset(self):
+        from nest import aocscf
+
+        mf = self.mol.ROKS(xc='B3LYP').average_occ().to_gpu().density_fit().set(disp='d3bj').newton().run()
+        self.assertTrue(mf.converged)
+        first = mf.scf_summary['dispersion']
+        coords = self.mol.atom_coords()
+        coords[0, 0] += .3
+        displaced = self.mol.set_geom_(coords, unit='Bohr', inplace=False)
+        dm = mf.make_rdm1()
+        mf.reset(displaced)
+        mf.mo_coeff = mf.mo_occ = None
+        mf.kernel(dm0=dm)
+        self.assertTrue(mf.converged)
+        actual = mf.scf_summary['dispersion']
+        expected = displaced.ROKS(xc='B3LYP').set(disp='d3bj').get_dispersion()
+        self.assertGreater(abs(first-expected), 1e-7)
+        self.assertAlmostEqual(actual, expected, places=12)
+
+    def test_df_average_occupation_gradients(self):
+        from nest import aocscf
+        from nest.gpu.aocscf import AverageOccupationROKS
+
+        cpu = self.mol.ROKS(xc='B3LYP').average_occ().density_fit()
+        cpu.grids.level = 2
+        cpu.run(conv_tol=1e-12)
+        gpu = cpu.to_gpu()
+        self.assertIsInstance(gpu, AverageOccupationROKS)
+        self.assertIsInstance(gpu.to_cpu(), aocscf.AverageOccupationROKS)
+        # Use identical quadrature for the CPU/GPU comparison.
+        gpu.grids.coords = cp.asarray(cpu.grids.coords)
+        gpu.grids.weights = cp.asarray(cpu.grids.weights)
+        gpu.run(dm0=gpu.make_rdm1(), conv_tol=1e-12)
+        self.assertAlmostEqual(cpu.e_tot, gpu.e_tot, delta=2e-7)
+        self.assertAlmostEqual(cpu.e_avg_occ, gpu.e_avg_occ, delta=2e-7)
+        np.testing.assert_allclose(gpu.Gradients().kernel(), cpu.Gradients().kernel(), atol=3e-6, rtol=0)
+        for ds, state in ((-1, 2), (0, 1)):
+            ref = nttda.NTTDA(cpu).set(deltaS=ds, nstates=3, conv_tol=1e-9, lindep=1e-20, max_cycle=200).run()
+            td = gpu_nttda.NTTDA(gpu).set(deltaS=ds, nstates=3, conv_tol=1e-9, lindep=1e-20, max_cycle=200).run()
+            np.testing.assert_allclose(td.Gradients().kernel(state), ref.Gradients().kernel(state),
+                                       atol=3e-6, rtol=0)
+
     def test_df_cam_b3lyp_gradient(self):
         mf = self.mol.ROKS(xc='CAM-B3LYP').density_fit().to_gpu()
         mf.run(conv_tol=1e-12)

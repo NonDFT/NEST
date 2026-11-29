@@ -16,8 +16,8 @@
 
 import numpy as np
 
-from pyscf import dft, lib
 from pyscf.scf import hf
+from nest.aocscf.aocscf import charge_reference
 
 from .roks import finish_gradient, pack_m_matrix, _solve_zvector
 from .roks import _same_occupation_pairs
@@ -57,7 +57,7 @@ def make_hessian_transpose_action(tdobj, pairs=None):
     if pairs is None:
         pairs = canonical_pairs(tdobj)
     fock = _fock_mo(mf)
-    response = lib.view(mf, dft.rks.RKS).gen_response(hermi=1)
+    response = charge_reference(mf).gen_response(hermi=1)
 
     def apply_one(vector):
         # The transpose must be explicit: canonical same-occupation
@@ -89,7 +89,7 @@ def zvector_adjoint_matrix(tdobj, pairs, zvector):
 
     density = orbitals @ source @ orbitals.conj().T
     density = 0.5 * (density + density.conj().T)
-    potential = lib.view(mf, dft.rks.RKS).gen_response(hermi=1)(density)
+    potential = charge_reference(mf).gen_response(hermi=1)(density)
     potential = orbitals.conj().T @ potential @ orbitals
     gradient += potential * occupation[None, :]
     gradient += potential.conj().T * occupation[None, :]

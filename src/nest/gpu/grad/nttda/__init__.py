@@ -27,8 +27,9 @@ from gpu4pyscf.lib import logger, utils
 from gpu4pyscf.lib.cupy_helper import get_avail_mem, tag_array
 from nest.grad.nttda import Gradients as CPUGradients
 
-from . import delta_s_minus_one, delta_s_plus_one, delta_s_zero
-from .common import JKDerivativeLedger, hcore_derivative, _reference_spin_densities
+from nest.gpu.aocscf import AverageOccupationROKS, spin_densities
+from . import delta_s_minus_one, delta_s_plus_one, delta_s_zero, roks
+from .common import JKDerivativeLedger, hcore_derivative, spin_fock_direct_dft, spin_fock_direct_hf
 
 
 def reference_gradient(gradient_driver):
@@ -38,25 +39,33 @@ def reference_gradient(gradient_driver):
     if mf.do_nlc():
         raise NotImplementedError('GPU NTTDA gradients do not support NLC')
 
-    density_alpha, density_beta = _reference_spin_densities(gradient_driver.base)
-    density_total = density_alpha + density_beta
-    fock = mf.get_fock()
-    energy_weighted = density_alpha @ fock.focka @ density_alpha + density_beta @ fock.fockb @ density_beta
-    electronic = hcore_derivative(gradient_driver, density_total)
-    overlap = gradient_driver.get_ovlp(mol)
-    electronic -= cp.asarray(
-        rhf_grad.contract_h1e_dm(
-            mol,
-            overlap,
-            energy_weighted,
-            hermi=1,
-        )
-    )
-
     mo = cp.asarray(mf.mo_coeff)
     occ = cp.asarray(mf.mo_occ)
     spin_mo = cp.stack((mo, mo))
     spin_occ = cp.stack(((occ > 0).astype(float), (occ == 2).astype(float)))
+    density_alpha, density_beta = spin_densities(mf, mo, high_spin=True)
+    density_total = density_alpha + density_beta
+    electronic = hcore_derivative(gradient_driver, density_total)
+    if isinstance(mf, AverageOccupationROKS):
+        # The reported high-spin energy is not stationary on the average-occupation orbitals.
+        # Contract its orbital derivative against the charge-reference adjoint.
+        td = gradient_driver.base
+        focks = mf.get_hcore() + mf.high_spin_veff()
+        m = 2 * ((mo.T @ focks @ mo) * spin_occ[:, None, :]).sum(axis=0)
+        action, pairs = roks.make_hessian_transpose_action(td)
+        z = roks.solve_zvector(action, pairs, td, pairs.pack(m),
+                               gradient_driver.cphf_conv_tol, gradient_driver.cphf_max_cycle)
+        adjoint = roks.zvector_adjoint_matrix(td, pairs, z)
+        probes = roks.zvector_probe_densities(td, pairs, z)
+        fock_direct = spin_fock_direct_hf if mf._numint._xc_type(mf.xc) == 'HF' else spin_fock_direct_dft
+        electronic += roks._orbital_gradient(gradient_driver, td, m, adjoint,
+                                              fock_direct(gradient_driver, td, *probes))
+    else:
+        fock = mf.get_fock()
+        energy_weighted = density_alpha @ fock.focka @ density_alpha + density_beta @ fock.fockb @ density_beta
+        electronic -= cp.asarray(rhf_grad.contract_h1e_dm(
+            mol, gradient_driver.get_ovlp(mol), energy_weighted, hermi=1))
+
     spin_density = tag_array(
         cp.stack((density_alpha, density_beta)),
         mo_coeff=spin_mo,
@@ -221,6 +230,8 @@ class Gradients(tdrhf_grad.Gradients):
         for attribute, label in (('with_x2c', 'X2C'), ('with_solvent', 'Solvent-response')):
             if getattr(mf, attribute, None) is not None:
                 raise NotImplementedError('%s GPU NTTDA gradients are not implemented' % label)
+        if isinstance(mf, AverageOccupationROKS) and getattr(mf, 'only_dfj', False):
+            raise NotImplementedError('The AOCSCF gradient requires full DF-JK or conventional J/K.')
         if mf.do_nlc():
             raise NotImplementedError('NLC GPU NTTDA gradients are not implemented')
         if self.grid_response:

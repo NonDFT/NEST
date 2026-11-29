@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import cupy as cp
 from gpu4pyscf.df.df_jk import _make_factorized_dm
 
+from nest.gpu.aocscf import AverageOccupationROKS
 from . import xc as xc_backend
 from .common import (
     gen_roks_response,
@@ -92,9 +93,15 @@ def assemble_gradient(
         output_slot='direct',
     )
     xctype = tdobj._scf._numint._xc_type(tdobj._scf.xc)
-    if xctype == 'HF':
+    spin_fock = xctype == 'HF' and not isinstance(tdobj._scf, AverageOccupationROKS)
+    if spin_fock:
         direct_alpha, direct_beta = 0.5 * (p0 + pz), 0.5 * (p0 - pz)
     else:
+        direct_alpha, direct_beta = 0.5 * p0, 0.5 * p0
+        fockz_hfx = spin_fockz_hfx_terms(driver, tdobj, pz, atmlst, jk_ledger=ledger, output_slot='direct')
+        m_matrix += fockz_hfx.q_alpha + fockz_hfx.q_beta
+        direct += fockz_hfx.direct
+    if xctype != 'HF':
         response_builder, fockz_builder, nobeta_builder = {
             'LDA': (xc_backend.lda_response_terms, xc_backend.lda_fockz_terms, xc_backend.lda_nobeta_reference_q),
             'GGA': (xc_backend.gga_response_terms, xc_backend.gga_fockz_terms, xc_backend.gga_nobeta_reference_q),
@@ -102,20 +109,11 @@ def assemble_gradient(
         }[xctype]
         response_xc = response_builder(driver, tdobj, channel_data, atmlst=atmlst)
         fockz_xc = fockz_builder(driver, tdobj, spaces, pz, atmlst=atmlst)
-        fockz_hfx = spin_fockz_hfx_terms(
-            driver,
-            tdobj,
-            pz,
-            atmlst,
-            jk_ledger=ledger,
-            output_slot='direct',
-        )
-        for terms in (response_xc, fockz_xc, fockz_hfx):
+        for terms in (response_xc, fockz_xc):
             m_matrix += terms.q_alpha + terms.q_beta
             direct += terms.direct
         common_alpha, common_beta = nobeta_builder(tdobj, p0)
         m_matrix += common_alpha + common_beta
-        direct_alpha, direct_beta = 0.5 * p0, 0.5 * p0
 
     action, pairs = make_hessian_transpose_action(tdobj)
     rhs = pairs.pack(m_matrix)

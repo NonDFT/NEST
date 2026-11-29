@@ -77,6 +77,13 @@ class NTTDAGradientAcceptance(unittest.TestCase):
         error = np.max(np.abs(analytic - finite_difference))
         self.assertLess(error, threshold)
 
+    def test_reference_gradient_atom_subset(self):
+        mf = self.molecule().ROKS(xc="HF").run(conv_tol=1e-12)
+        self.assertTrue(mf.converged)
+        reference = mf.nuc_grad_method().kernel()
+        actual = NTTDA(mf).Gradients().kernel(state=0, atmlst=[2, 0])
+        np.testing.assert_allclose(actual, reference[[2, 0]], atol=1e-12, rtol=0)
+
     def test_delta_s_zero_hf_lda_gga_mgga_hybrid_and_rsh(self):
         cases = (
             ("HF", False, 3e-5),

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 import cupy as cp
 
+from nest.gpu.aocscf import AverageOccupationROKS, spin_densities
 from gpu4pyscf.dft import numint
 from gpu4pyscf.grad import rks as rks_grad
 from gpu4pyscf.grad import tdrks as tdrks_grad
@@ -529,9 +530,16 @@ def _project_channel_potentials(tdobj, potentials, blocks, target_spin='beta'):
     return q_alpha, q_beta
 
 
-def _add_reference_q(tdobj, q_alpha, q_beta, matrix_alpha, matrix_beta):
+def _add_reference_q(tdobj, q_alpha, q_beta, matrix_alpha, matrix_beta, mo=None):
     mf = tdobj._scf
-    mo = cp.asarray(mf.mo_coeff)
+    if mo is None:
+        mo = cp.asarray(mf.mo_coeff)
+    if isinstance(mf, AverageOccupationROKS):
+        occ = cp.flatnonzero(mf.mo_occ > 0)
+        weighted = mo[:, occ] * (0.5 * mf.mo_occ[occ])
+        q_alpha[:, occ] += mo.conj().T @ (matrix_alpha + matrix_alpha.T) @ weighted
+        q_beta[:, occ] += mo.conj().T @ (matrix_beta + matrix_beta.T) @ weighted
+        return
     occupied_alpha = cp.flatnonzero(mf.mo_occ > 0)
     occupied_beta = cp.flatnonzero(mf.mo_occ == 2)
     q_alpha[:, occupied_alpha] += mo.conj().T @ (matrix_alpha + matrix_alpha.T) @ mo[:, occupied_alpha]
@@ -960,8 +968,7 @@ def lda_response_terms(gradient_driver, tdobj, channel_data, atmlst=None):
     reference_beta = cp.zeros_like(reference_alpha)
     direct = cp.zeros((len(atmlst), 3))
     mo = cp.asarray(mf.mo_coeff)
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     density_labels, density_stack = _response_density_stack(
         densities,
         density_alpha,
@@ -1069,8 +1076,7 @@ def lda_fockz_terms(gradient_driver, tdobj, spaces, pz, atmlst=None):
     reference_beta = cp.zeros_like(reference_alpha)
     direct = cp.zeros((len(atmlst), 3))
     mo = cp.asarray(mf.mo_coeff)
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     density_stack = cp.stack(
         (
             pz_symmetric,
@@ -1154,15 +1160,14 @@ def lda_nobeta_reference_q(tdobj, p0, max_memory=None):
     nmo = mo.shape[1]
     q_alpha = cp.zeros((nmo, nmo))
     q_beta = cp.zeros_like(q_alpha)
-    if not tdobj.nobeta:
+    if not tdobj.nobeta or isinstance(tdobj._scf, AverageOccupationROKS):
         return q_alpha, q_beta
     if max_memory is None:
         max_memory = tdobj.max_memory
     ni = mf._numint
     mol = mf.mol
     nao = mol.nao_nr()
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     density0 = 0.5 * (density_alpha + density_beta)
     p0 = 0.5 * (cp.asarray(p0) + cp.asarray(p0).T)
     matrix_alpha = cp.zeros((nao, nao))
@@ -1289,8 +1294,7 @@ def gga_response_terms(gradient_driver, tdobj, channel_data, atmlst=None):
     reference_beta = cp.zeros_like(reference_alpha)
     direct = cp.zeros((len(atmlst), 3))
     mo = cp.asarray(mf.mo_coeff)
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     density_labels, density_stack = _response_density_stack(
         densities,
         density_alpha,
@@ -1509,8 +1513,7 @@ def gga_fockz_terms(gradient_driver, tdobj, spaces, pz, atmlst=None):
     density_buf = cp.empty(nao * nao)
     shls_slice = (0, sorted_mol.nbas)
     ao_loc = sorted_mol.ao_loc_nr()
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     direct_densities = (density_open, density_alpha, density_beta)
     vmats = cp.zeros((3, 4, nao, nao))
     potentials = vmats[:, 0]
@@ -1611,10 +1614,7 @@ def gga_fockz_terms(gradient_driver, tdobj, spaces, pz, atmlst=None):
     q_alpha = cp.zeros((mo.shape[1], mo.shape[1]))
     q_beta = cp.zeros_like(q_alpha)
     q_alpha[:, spaces.open] += mo.conj().T @ (potentials[0] + potentials[0].T) @ c_open
-    occupied_alpha = cp.flatnonzero(mf.mo_occ > 0)
-    occupied_beta = cp.flatnonzero(mf.mo_occ == 2)
-    q_alpha[:, occupied_alpha] += mo.conj().T @ (potentials[1] + potentials[1].T) @ mo[:, occupied_alpha]
-    q_beta[:, occupied_beta] += mo.conj().T @ (potentials[2] + potentials[2].T) @ mo[:, occupied_beta]
+    _add_reference_q(tdobj, q_alpha, q_beta, potentials[1], potentials[2], mo=mo)
     return XCGradientTerms(q_alpha, q_beta, direct)
 
 
@@ -1624,14 +1624,13 @@ def gga_nobeta_reference_q(tdobj, p0, max_memory=None):
     mo = cp.asarray(mf.mo_coeff)
     q_alpha = cp.zeros((mo.shape[1], mo.shape[1]))
     q_beta = cp.zeros_like(q_alpha)
-    if not tdobj.nobeta:
+    if not tdobj.nobeta or isinstance(tdobj._scf, AverageOccupationROKS):
         return q_alpha, q_beta
     if max_memory is None:
         max_memory = tdobj.max_memory
     ni = mf._numint
     mol = mf.mol
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     density0 = 0.5 * (density_alpha + density_beta)
     p0 = 0.5 * (cp.asarray(p0) + cp.asarray(p0).T)
     matrix_alpha = cp.zeros((mol.nao_nr(), mol.nao_nr()))
@@ -1753,8 +1752,7 @@ def mgga_response_terms(gradient_driver, tdobj, channel_data, atmlst=None):
     reference_beta = cp.zeros_like(reference_alpha)
     direct = cp.zeros((len(atmlst), 3))
     mo = cp.asarray(mf.mo_coeff)
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     density_labels, density_stack = _response_density_stack(
         densities,
         density_alpha,
@@ -1954,8 +1952,7 @@ def mgga_fockz_terms(gradient_driver, tdobj, spaces, pz, atmlst=None):
     reference_beta = cp.zeros_like(reference_alpha)
     direct = cp.zeros((len(atmlst), 3))
     mo = cp.asarray(mf.mo_coeff)
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     density_stack = cp.stack(
         (
             pz,
@@ -2079,14 +2076,13 @@ def mgga_nobeta_reference_q(tdobj, p0, max_memory=None):
     mo = cp.asarray(mf.mo_coeff)
     q_alpha = cp.zeros((mo.shape[1], mo.shape[1]))
     q_beta = cp.zeros_like(q_alpha)
-    if not tdobj.nobeta:
+    if not tdobj.nobeta or isinstance(tdobj._scf, AverageOccupationROKS):
         return q_alpha, q_beta
     if max_memory is None:
         max_memory = tdobj.max_memory
     ni = mf._numint
     mol = mf.mol
-    density_alpha = mo[:, mf.mo_occ > 0] @ mo[:, mf.mo_occ > 0].T
-    density_beta = mo[:, mf.mo_occ == 2] @ mo[:, mf.mo_occ == 2].T
+    density_alpha, density_beta = spin_densities(mf, mo)
     density0 = 0.5 * (density_alpha + density_beta)
     p0 = 0.5 * (cp.asarray(p0) + cp.asarray(p0).T)
     matrix_alpha = cp.zeros((mol.nao_nr(), mol.nao_nr()))

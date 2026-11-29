@@ -20,7 +20,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.sparse.linalg import LinearOperator, gmres
 
-from pyscf import dft, lib
+from pyscf import lib
+from nest.aocscf.aocscf import charge_reference, high_spin_reference
 from pyscf.grad import rhf as rhf_grad
 from pyscf.hessian import rhf as rhf_hess
 from pyscf.hessian import rks as rks_hess
@@ -140,6 +141,11 @@ def _fractional_rks_fock_skeleton(
     through PySCF's ``(omega, alpha, hyb)`` decomposition.
     """
     mol = charge_mf.mol
+    if getattr(charge_mf, "with_df", None) is not None:
+        # The native DF RKS Hessian assumes a doubly occupied orbital space.
+        # Scale those columns so its Coulomb, exchange and XC densities all equal C f C^T.
+        weighted = mo_coeff * np.sqrt(mo_occ / 2)
+        return charge_mf.Hessian().make_h1(weighted, np.where(mo_occ > 0, 2., 0.))
     dm0 = _ao_density(mo_coeff, mo_occ)
     hessobj = rks_hess.Hessian(charge_mf)
     hcore_deriv = charge_mf.nuc_grad_method().hcore_generator(mol)
@@ -286,16 +292,14 @@ class AverageOccupationGradients(lib.StreamObject):
                 "Moving-grid response is not implemented consistently in B^(0,A); "
                 "use grid_response=False."
             )
-        if getattr(mf, "with_df", None) is not None:
-            raise NotImplementedError("Density-fitted spin-averaged gradients are not implemented.")
+        if getattr(mf, "only_dfj", False):
+            raise NotImplementedError("The AOCSCF gradient requires full DF-JK or conventional J/K.")
         if getattr(mf, "with_x2c", None) is not None:
             raise NotImplementedError("X2C spin-averaged gradients are not implemented.")
         if getattr(mf, "with_solvent", None) is not None:
             raise NotImplementedError("Solvent-response spin-averaged gradients are not implemented.")
         if hasattr(mf, "do_nlc") and mf.do_nlc():
             raise NotImplementedError("Nonlocal-correlation (NLC/VV10) spin-averaged gradients are not implemented.")
-        if hasattr(mf, "do_disp") and mf.do_disp():
-            raise NotImplementedError("Dispersion-corrected spin-averaged gradients are not implemented.")
         if getattr(mol, "dimension", 3) != 3:
             raise NotImplementedError("Only molecular (three-dimensional) calculations are supported.")
 
@@ -307,7 +311,7 @@ class AverageOccupationGradients(lib.StreamObject):
 
         # The factory dft.RKS returns ROKS when mol.spin != 0.  A view keeps
         # the reference's numerical settings but selects the RKS charge kernel.
-        charge_mf = lib.view(mf, dft.rks.RKS)
+        charge_mf = charge_reference(mf)
         charge_mf.mo_coeff = c0
         charge_mf.mo_occ = space.f
 
@@ -326,7 +330,7 @@ class AverageOccupationGradients(lib.StreamObject):
             with_nlc=False,
         )
 
-        hs_mf = lib.view(mf, dft.roks.ROKS)
+        hs_mf = high_spin_reference(mf)
         hs_mf.mo_coeff = c0
         hs_mf.mo_occ = space.f
         dm_hs = hs_mf.make_rdm1(c0, space.f)
@@ -466,6 +470,10 @@ class AverageOccupationGradients(lib.StreamObject):
                 "xij,ij->x", one_sided_s1[:, p0:p1], w_hs_ao[p0:p1]
             )
 
+        if getattr(vhf, "aux", None) is not None:
+            de += vhf.aux
+        if self.base.do_disp():
+            de += hs_grad.get_dispersion()
         return de + hs_grad.grad_nuc(mol)
 
     def _build_b(self) -> np.ndarray:

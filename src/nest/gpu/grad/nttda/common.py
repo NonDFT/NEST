@@ -23,6 +23,7 @@ from gpu4pyscf.df import int3c2e
 from gpu4pyscf.df.df_jk import _DFHF, _make_factorized_dm, _tag_factorize_dm, _transpose_dm
 from gpu4pyscf.grad import rhf as rhf_grad
 from gpu4pyscf.lib.cupy_helper import stack_with_padding, tag_array
+from nest.gpu.aocscf import AverageOccupationROKS, spin_densities
 from nest.gpu.nttda.nttda import _get_j_lr
 
 
@@ -291,12 +292,7 @@ class JKDerivativeLedger:
 def _reference_spin_densities(tdobj):
     mf = tdobj._scf
     mo = cp.asarray(mf.mo_coeff)
-    occupied_alpha = mo[:, mf.mo_occ > 0]
-    occupied_beta = mo[:, mf.mo_occ == 2]
-    return (
-        _make_factorized_dm(occupied_alpha, occupied_alpha, symmetrize=0),
-        _make_factorized_dm(occupied_beta, occupied_beta, symmetrize=0),
-    )
+    return spin_densities(mf, mo)
 
 
 def _spin_probe_stacks(p_alpha, p_beta):
@@ -369,7 +365,7 @@ def spin_fock_direct_dft(
         raise NotImplementedError(
             'ordinary Fock direct derivative is not implemented for %s' % ni._xc_type(mf.xc)
         ) from error
-    if nobeta_p0 is not None and tdobj.nobeta:
+    if nobeta_p0 is not None and tdobj.nobeta and not isinstance(mf, AverageOccupationROKS):
         density0 = 0.5 * (density_alpha + density_beta)
         actual_probe_alpha = cp.array(p_alpha, copy=True)
         actual_probe_beta = cp.array(p_beta, copy=True)

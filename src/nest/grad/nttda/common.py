@@ -24,6 +24,7 @@ from pyscf import dft, lib
 from pyscf.grad import rhf as rhf_grad
 from nest.nttda import nttda as nttda_mod
 from nest.aocscf import AverageOccupationROKS, SymAdaptedAverageOccupationROKS
+from nest.aocscf.aocscf import charge_reference
 
 from . import xc as xc_backend
 from .xc import _reference_spin_densities
@@ -156,7 +157,7 @@ def _fock_response_q(tdobj, p_alpha, p_beta):
     if isinstance(mf, (AverageOccupationROKS, SymAdaptedAverageOccupationROKS)):
         occupation = np.asarray(mf.mo_occ)
         probe = np.asarray(p_alpha) + np.asarray(p_beta)
-        potential = lib.view(mf, dft.rks.RKS).gen_response(hermi=0)(probe.T)
+        potential = charge_reference(mf).gen_response(hermi=0)(probe.T)
         q_total = (
             mo.conj().T @ (potential + potential.T) @ mo
         ) * occupation[None, :]
@@ -345,7 +346,7 @@ def _term_densities(term, exchange):
     return left, right
 
 
-def _density_batches(terms, exchange, max_memory, nao):
+def _density_batches(terms, exchange, max_memory, nao, fitted=False):
     """Group bilinear terms while bounding derivative-potential storage."""
     minimum = 4 if exchange else 2
     bytes_per_density = 4 * nao * nao * np.dtype(float).itemsize
@@ -353,6 +354,9 @@ def _density_batches(terms, exchange, max_memory, nao):
         minimum,
         int(0.2 * max_memory * 1e6 / bytes_per_density),
     )
+    if fitted:
+        # PySCF's auxiliary response has a pair of density indices.
+        batch_limit = min(batch_limit, 8)
     batch = []
     keys = set()
     for term in terms:
@@ -380,22 +384,25 @@ def _jk_derivative_potentials(
             densities.setdefault(_density_key(density), density)
     keys = tuple(densities)
     stack = np.asarray([densities[key] for key in keys])
-    if operator == "j":
-        if omega is None:
-            values = gradient_driver.get_j(mol, stack, hermi=0)
-        else:
-            values = gradient_driver.get_j(
-                mol, stack, hermi=0, omega=omega,
-            )
+    get_potential = gradient_driver.get_k if exchange else gradient_driver.get_j
+    if not exchange and omega is not None and getattr(gradient_driver.base, "with_df", None) is not None:
+        # The long-range auxiliary metric can be rank deficient. PySCF's combined
+        # J/K builder uses the DF metric solver with the same eigenvalue fallback as SCF.
+        values = gradient_driver.get_jk(mol, stack, hermi=0, omega=omega)[0]
+    elif omega is None:
+        values = get_potential(mol, stack, hermi=0)
     else:
-        if omega is None:
-            values = gradient_driver.get_k(mol, stack, hermi=0)
-        else:
-            values = gradient_driver.get_k(
-                mol, stack, hermi=0, omega=omega,
-            )
-    values = _as_derivative_stack(values)
-    return dict(zip(keys, values))
+        values = get_potential(mol, stack, hermi=0, omega=omega)
+    auxiliary = getattr(values, "aux", None)
+    aux_terms = {}
+    if auxiliary is not None:
+        indices = {key: i for i, key in enumerate(keys)}
+        for term in terms:
+            # The DF exchange auxiliary tensor contracts Tr(L K(R)).
+            left = term.left.T if exchange else term.left
+            i, j = indices[_density_key(left)], indices[_density_key(term.right)]
+            aux_terms[id(term)] = auxiliary[i, j] + auxiliary[j, i]
+    return dict(zip(keys, _as_derivative_stack(values))), aux_terms
 
 
 def _contract_derivative_terms(
@@ -407,11 +414,17 @@ def _contract_derivative_terms(
     for term in terms:
         terms_by_omega.setdefault(term.omega, []).append(term)
     exchange = operator == "k"
+    # The layer API accepts either a TD gradient driver or an SCF gradient driver.
+    mf = getattr(gradient_driver.base, "_scf", gradient_driver.base)
+    fitted = getattr(mf, "with_df", None) is not None
+    if fitted and not (exchange and getattr(mf, "only_dfj", False)):
+        from pyscf.df.grad.rhf import Gradients as DFGradients
+        gradient_driver = DFGradients(mf)
     for omega, omega_terms in terms_by_omega.items():
         for batch in _density_batches(
                 omega_terms, exchange, gradient_driver.max_memory,
-                mol.nao_nr()):
-            potentials = _jk_derivative_potentials(
+                mol.nao_nr(), fitted):
+            potentials, aux_terms = _jk_derivative_potentials(
                 gradient_driver, mol, batch, operator, omega,
             )
             for term in batch:
@@ -468,6 +481,8 @@ def _contract_derivative_terms(
                             left_derivative[:, p0:p1],
                             right[:, p0:p1],
                         )
+                    if aux_terms:
+                        value += aux_terms[id(term)][atom]
                     gradients[term.slot][k] += term.scale * value
 
 

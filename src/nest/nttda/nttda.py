@@ -980,9 +980,9 @@ class NTTDA(TDBase):
     Gradients = nuc_grad_method
 
     def to_gpu(self):
-        from nest.aocscf import AverageOccupationROKS, SymAdaptedAverageOccupationROKS
-        if isinstance(self._scf, (AverageOccupationROKS, SymAdaptedAverageOccupationROKS)):
-            raise NotImplementedError('GPU NTTDA does not support AOCSCF references')
+        from nest.aocscf import SymAdaptedAverageOccupationROKS
+        if isinstance(self._scf, SymAdaptedAverageOccupationROKS):
+            raise NotImplementedError('GPU NTTDA does not support symmetry-adapted AOCSCF references')
         if self.frozen is not None:
             raise NotImplementedError('GPU NTTDA requires frozen=None')
         import cupy as cp
