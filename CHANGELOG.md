@@ -1,6 +1,19 @@
-## v0.2.0 (2026-11-25)
+## v0.2.0 (2026-11-30)
 
-- Add analytic NT-TDA spin-raising (ΔS = +1) gradients for ROKS and AOCSCF references.
+### Added
+
+- Average-occupation SCF (AOCSCF) for open-shell reference states.
+- State-specific ΔSCF orbital optimization using square gradient minimization (SGM) and freeze-and-release (FR).
+- Analytic and finite-difference NT-TDA gradients for both ROKS and AOCSCF references.
+- NT-TDA transition dipoles and oscillator strengths.
+- Analytic nonadiabatic derivative couplings for SF-TDDFT.
+- D3 and D4 dispersion corrections for SF-TDDFT gradients.
+- State-interaction spin–orbit coupling for SF-TDDFT, NT-TDA, and closed-shell TDDFT.
+
+### Changed
+
+- The spin-lowering NT-TDA solver now projects out the redundant zero mode.
+- NEST now requires PySCF 2.15.1 or later and MCfun 0.3.0 or later.
 
 ## v0.1.0 (2026-07-10)
 
