@@ -17,7 +17,7 @@ It is built on top of the PySCF electronic structure package.
         ┌──────────────────────────┼──────────────────────────┐
         │                          │                          │
         ▼                          ▼                          ▼
-       GKS                        UKS                        ROKS
+       GKS                     UKS / ROKS                ROKS / AOCSCF
         │                          │                          │
         ▼                          ▼                          ▼
 Noncollinear TDDFT         Noncollinear SF-TDDFT      Noncollinear Tensor TDA
@@ -37,6 +37,11 @@ Noncollinear TDDFT         Noncollinear SF-TDDFT      Noncollinear Tensor TDA
 
   A general TDDFT framework applicable to both two-component and four-component noncollinear theories.
 
+- Open-shell SCF references
+
+  - Spin average-occupation SCF (AOCSCF).
+  - ΔSCF methods.
+
 - Noncollinear Spin-Flip TDDFT (SF-TDDFT)
 
   Within the noncollinear TDDFT formalism, SF-TDDFT and conventional spin-conserving TDDFT naturally emerge as two decoupled sectors for collinear reference states.
@@ -44,18 +49,18 @@ Noncollinear TDDFT         Noncollinear SF-TDDFT      Noncollinear Tensor TDA
   - Analytic gradients
   - Oscillator strengths
   - Analytic nonadiabatic derivative couplings (NADC)
-  - Spin–orbit coupling (SOC)
 
 - Noncollinear Tensor TDA (NT-TDA)
 
   NT-TDA is a spin-consistent extension of noncollinear TDDFT that provides a unified treatment of spin-conserving and spin-flip excitations. For an open-shell reference state with total spin S, it can describe target states with total spins S−1 (except for S = 1/2), S, and S+1. All resulting states are free from spin contamination.
 
-  - [Analytic gradients for ΔS = −1, 0, +1](examples/nttda/02_nttda_aocscf_grad.py) on ROKS and AOCSCF references, including a [doublet-to-quartet input for N₂⁺](examples/nttda/08_n2plus_quartet_gradient.py)
-  - Finite-difference gradients for all three spin channels
+  - Analytic gradients
   - Oscillator strengths
   - NADC *(in progress)*
-  - SOC
 
+- State-interaction spin–orbit coupling (SOC)
+
+  Calculate spin–orbit matrix elements and spin-mixed states for SF-TDA/SF-TDDFT, NT-TDA, and closed-shell TDA/TDDFT.
 
 ## Authors
 
