@@ -15,17 +15,15 @@
 """Analytic nuclear gradients for :mod:`nest.nttda`."""
 
 import numpy as np
-from scipy import linalg
 
 from pyscf import dft, gto, lib
 from pyscf.grad import rhf as rhf_grad
 from pyscf.grad import tdrhf as tdrhf_grad
 from pyscf.lib import logger
-from pyscf.soscf.newton_ah import _CIAH_SOSCF
 from nest.nttda import NTTDA
 from nest.nttda.nttda import _orbital_indices, _unpack_amplitudes
 
-from . import delta_s_minus_one, delta_s_zero
+from . import delta_s_minus_one, delta_s_zero, delta_s_plus_one
 
 
 
@@ -43,9 +41,7 @@ def _aligned_amplitudes(reference, displaced):
         new_mo = displaced._scf.mo_coeff[:, new_idx]
         # The polar factor aligns each occupation space, including signs,
         # permutations and rotations, without mixing distinct CSF sectors.
-        # NumPy's gesdd can fail on nearly orthogonal blocks; use QR-based SVD.
-        u, _, vh = linalg.svd(ref_mo.conj().T @ overlap @ new_mo,
-                            full_matrices=False, lapack_driver='gesvd')
+        u, _, vh = np.linalg.svd(ref_mo.conj().T @ overlap @ new_mo, full_matrices=False)
         rotations.append(u @ vh)
     c, o, v = rotations
     nc, no, nv = (rotation.shape[1] for rotation in rotations)
@@ -86,25 +82,7 @@ def _displaced_reference(source, mol, fixed_grid):
         reference.grids = source.grids.copy()
         reference.nlcgrids = source.nlcgrids.copy()
         reference._numint = source._numint.copy()
-    if getattr(source, "with_df", None) is not None:
-        reference.with_df = source.with_df.copy()
-    if isinstance(source, _CIAH_SOSCF):
-        # Newton.reset also resets its inner energy reference. Detach it first,
-        # retaining the independently configured Hessian backend when present.
-        reference._scf = _displaced_reference(source._scf, mol, fixed_grid)
-        reference.mol = mol
-        # The wrapper reads its own cached dispersion when reporting the high-spin energy.
-        reference.scf_summary = {}
-        if isinstance(source, dft.KohnShamDFT):
-            reference.grids.reset(mol)
-            reference.nlcgrids.reset(mol)
-        if getattr(source, "with_df", None) is not None:
-            if source.with_df is getattr(source._scf, "with_df", None):
-                reference.with_df = reference._scf.with_df
-            else:
-                reference.with_df.reset(mol)
-    else:
-        reference.reset(mol)
+    reference.reset(mol)
     reference.chkfile = None
     reference.verbose = 0
     if isinstance(source, dft.KohnShamDFT):
@@ -172,13 +150,6 @@ class Gradients(rhf_grad.GradientsBase):
         return lib.set_class(TDSCF_GradScanner(self, state),
                              (TDSCF_GradScanner, self.__class__), name)
 
-    def to_gpu(self):
-        from nest.gpu.grad.nttda import Gradients
-        return Gradients.from_cpu(self)
-
-    def to_cpu(self):
-        return self
-
     def dump_flags(self, verbose=None):
         log = logger.new_logger(self, verbose)
         log.info("******** NTTDA nuclear gradients ********")
@@ -213,10 +184,7 @@ class Gradients(rhf_grad.GradientsBase):
                 self, tdobj, xy, **options,
             )
         if tdobj.deltaS == 1:
-            raise NotImplementedError(
-                "Analytic NTTDA gradients are not implemented for deltaS=1; "
-                "use method='finite_diff'."
-            )
+            return delta_s_plus_one.grad_elec(self, tdobj, xy, **options)
         raise ValueError("deltaS must be -1, 0, or 1")
 
     def grad_elec(self, xy, atmlst=None):
@@ -231,22 +199,9 @@ class Gradients(rhf_grad.GradientsBase):
         mol = self.mol.copy()
         mol.set_geom_(coords, unit="Bohr")
         mf = _displaced_reference(self.base._scf, mol, self.fixed_grid)
-        source = self.base._scf
-        if isinstance(mf, _CIAH_SOSCF):
-            # Transport the converged orbital branch. Newton takes supplied orbitals
-            # literally, so restore their orthonormality in the displaced AO metric.
-            from pyscf.scf.addons import project_mo_nr2nr
-            projected = project_mo_nr2nr(source.mol, source.mo_coeff, mol)
-            overlap = projected.T @ mf.get_ovlp() @ projected
-            lower = linalg.cholesky(overlap, lower=True)
-            orbitals = linalg.solve_triangular(lower, projected.T, lower=True).T
-            mf.kernel(mo_coeff=orbitals, mo_occ=source.mo_occ)
-        else:
-            mf.kernel(dm0=source.make_rdm1())
+        mf.kernel(dm0=self.base._scf.make_rdm1())
         if not mf.converged:
             raise RuntimeError("displaced NTTDA reference did not converge")
-        if self.state == 0:
-            return float(mf.e_tot)
         tdobj = _copy_td_settings(self.base, NTTDA(mf))
         tdobj.kernel()
         overlaps = np.asarray([
@@ -265,7 +220,9 @@ class Gradients(rhf_grad.GradientsBase):
 
     def _finite_difference(self, atmlst):
         coords0 = self.mol.atom_coords()
-        reference_amplitude = None if self.state == 0 else _normalized_amplitude(self.base.xy[self.state - 1])
+        reference_amplitude = _normalized_amplitude(
+            self.base.xy[self.state - 1],
+        )
         result = np.zeros((len(atmlst), 3))
         for index, atom in enumerate(atmlst):
             for xyz in range(3):
@@ -301,8 +258,7 @@ class Gradients(rhf_grad.GradientsBase):
         atmlst = tuple(atmlst)
 
         if self.state == 0:
-            self.de = (self._finite_difference(atmlst) if self.method == "finite_diff"
-                       else self.grad_nuc(atmlst=atmlst))
+            self.de = self.grad_nuc(atmlst=atmlst)
             return self.de
         if self.base.xy is None:
             self.base.run()
@@ -310,8 +266,10 @@ class Gradients(rhf_grad.GradientsBase):
             raise ValueError("state must be in [1, %d]" % len(self.base.xy))
         if not self.base._scf.converged or not self.base.converged[self.state - 1]:
             raise RuntimeError("converge the SCF reference and selected NTTDA state before computing a gradient")
+        # The derivative integrals below use the conventional molecular AO Hamiltonian.
         mf = self.base._scf
-        for attribute, label in (("with_x2c", "X2C"),
+        for attribute, label in (("with_df", "Density-fitted"),
+                                 ("with_x2c", "X2C"),
                                  ("with_solvent", "Solvent-response")):
             if getattr(mf, attribute, None) is not None:
                 raise NotImplementedError("%s NTTDA gradients are not implemented" % label)

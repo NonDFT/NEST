@@ -94,9 +94,13 @@ class KnownValues(unittest.TestCase):
         from nest import aocscf
         from nest.gpu.aocscf import AverageOccupationROKS
 
-        cpu = self.mol.ROKS(xc='B3LYP').average_occ().density_fit()
-        cpu.grids.level = 2
-        cpu.run(conv_tol=1e-12)
+        mol = gto.M(atom='C 0 0 0; H .3 1.9 .5; H -.2 -1.8 .7', basis='sto-3g',
+                    unit='Bohr', spin=2, verbose=0)
+        cpu = mol.ROKS(xc='B3LYP').average_occ().density_fit()
+        cpu.grids.level = 1
+        cpu.small_rho_cutoff = 0
+        cpu.run(conv_tol=1e-13, conv_tol_grad=1e-10)
+        self.assertTrue(cpu.converged)
         gpu = cpu.to_gpu()
         self.assertIsInstance(gpu, AverageOccupationROKS)
         self.assertIsInstance(gpu.to_cpu(), aocscf.AverageOccupationROKS)
@@ -106,11 +110,37 @@ class KnownValues(unittest.TestCase):
         gpu.run(dm0=gpu.make_rdm1(), conv_tol=1e-12)
         self.assertAlmostEqual(cpu.e_tot, gpu.e_tot, delta=2e-7)
         self.assertAlmostEqual(cpu.e_avg_occ, gpu.e_avg_occ, delta=2e-7)
-        np.testing.assert_allclose(gpu.Gradients().kernel(), cpu.Gradients().kernel(), atol=3e-6, rtol=0)
-        for ds, state in ((-1, 2), (0, 1)):
-            ref = nttda.NTTDA(cpu).set(deltaS=ds, nstates=3, conv_tol=1e-9, lindep=1e-20, max_cycle=200).run()
-            td = gpu_nttda.NTTDA(gpu).set(deltaS=ds, nstates=3, conv_tol=1e-9, lindep=1e-20, max_cycle=200).run()
-            np.testing.assert_allclose(td.Gradients().kernel(state), ref.Gradients().kernel(state),
+        self.assertTrue(gpu.converged)
+        states = ((-1, 2), (0, 1), (1, 1))
+        options = dict(nobeta=False, nstates=3, conv_tol=1e-10, lindep=1e-20, max_cycle=200)
+        gradients = [gpu.Gradients().kernel()]
+        for ds, state in states:
+            td = gpu_nttda.NTTDA(gpu).set(deltaS=ds, **options).run()
+            self.assertTrue(bool(td.converged[state - 1]))
+            gradients.append(td.Gradients().kernel(state))
+
+        # Upstream CPU NEST supplies DF total energies. Differentiate them on
+        # the same fixed grid as the analytic GPU derivative.
+        def energies_at(coords):
+            displaced = mol.set_geom_(coords, unit='Bohr', inplace=False)
+            mf = displaced.ROKS(xc='B3LYP').average_occ().density_fit()
+            mf.grids.coords, mf.grids.weights = cpu.grids.coords, cpu.grids.weights
+            mf.run(dm0=cpu.make_rdm1(), conv_tol=1e-13, conv_tol_grad=1e-10)
+            self.assertTrue(mf.converged)
+            energies = [mf.e_tot]
+            for ds, state in states:
+                td = nttda.NTTDA(mf).set(deltaS=ds, **options).run()
+                self.assertTrue(td.converged[state - 1])
+                energies.append(td.e_tot[state - 1])
+            return np.array(energies)
+
+        step = 2e-4  # Bohr
+        coords = mol.atom_coords()
+        for atom, axis in np.ndindex(coords.shape):
+            shift = np.zeros_like(coords)
+            shift[atom, axis] = step
+            finite_diff = (energies_at(coords + shift) - energies_at(coords - shift)) / (2 * step)
+            np.testing.assert_allclose(np.asarray(gradients)[:, atom, axis], finite_diff,
                                        atol=3e-6, rtol=0)
 
     def test_df_cam_b3lyp_gradient(self):

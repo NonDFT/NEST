@@ -19,7 +19,6 @@
 
 import numpy as np
 from pyscf import dft, lib
-from pyscf.df import df_jk
 from pyscf.lib import logger
 from pyscf.soscf import newton_ah
 
@@ -50,7 +49,11 @@ def gen_response(mf, mo_coeff=None, mo_occ=None, with_j=True, hermi=0, max_memor
         mo_coeff = mo_coeff[0]
     if np.ndim(mo_occ) == 2:
         mo_occ = np.asarray(mo_occ).sum(axis=0)
-    response_mf = charge_reference(mf)
+    response_mf = lib.view(mf, dft.rks.RKS)
+    # Keep the original J/K backend, including density fitting.
+    response_mf.get_jk = mf.get_jk
+    response_mf.get_j = mf.get_j
+    response_mf.get_k = mf.get_k
     response = response_mf.gen_response(
         mo_coeff, mo_occ, hermi=hermi, max_memory=max_memory, with_nlc=with_nlc)
 
@@ -66,11 +69,6 @@ def gen_response(mf, mo_coeff=None, mo_occ=None, with_j=True, hermi=0, max_memor
 
 
 class SecondOrderAverageOccupationROKS(newton_ah._SecondOrderROHF):
-    def reset(self, mol=None):
-        # Both the Newton SCF and the wrapper report geometry-dependent energies.
-        self._scf.reset(mol)
-        return super(newton_ah._CIAH_SOSCF, self).reset(mol)
-
     def sfx2c1e(self):
         from pyscf.x2c import sfx2c1e
 
@@ -99,8 +97,10 @@ def newton(mf):
     return lib.set_class(cls(mf), (cls, mf.__class__))
 
 
-def high_spin_reference(mf):
-    """View the same orbitals, quadrature and integral backend as ordinary ROKS."""
+def _high_spin_energy_and_summary(mf):
+    """Evaluate high-spin energy with an independent energy summary."""
+    if mf.mo_coeff is None or mf.mo_occ is None:
+        raise RuntimeError('Run SCF before evaluating the high-spin energy.')
     # Remove the solver and replace only AOCSCF, keeping X2C/DF and symmetry.
     mf_hs = mf.remove_soscf()
     if hasattr(mf_hs, 'undo_sgm'):
@@ -110,22 +110,7 @@ def high_spin_reference(mf):
                                 dft.rks_symm.SymAdaptedROKS)
     else:
         cls = lib.replace_class(mf_hs.__class__, AverageOccupationROKS, dft.roks.ROKS)
-    if issubclass(cls, _AverageOccupationDF):
-        cls = lib.replace_class(cls, _AverageOccupationDF, df_jk._DFHF)
-    return lib.view(mf_hs, cls)
-
-
-def charge_reference(mf):
-    hs = high_spin_reference(mf)
-    base = dft.rks_symm.SymAdaptedROKS if isinstance(hs, dft.rks_symm.SymAdaptedROKS) else dft.roks.ROKS
-    return lib.view(hs, lib.replace_class(type(hs), base, dft.rks.RKS))
-
-
-def _high_spin_energy_and_summary(mf):
-    """Evaluate high-spin energy with an independent energy summary."""
-    if mf.mo_coeff is None or mf.mo_occ is None:
-        raise RuntimeError('Run SCF before evaluating the high-spin energy.')
-    mf_hs = high_spin_reference(mf)
+    mf_hs = lib.view(mf_hs, cls)
     mf_hs.scf_summary = mf.scf_summary.copy()
     dm_hs = mf_hs.make_rdm1(mf.mo_coeff, mf.mo_occ)
     veff_hs = mf_hs.get_veff(mf.mol, dm_hs)
@@ -138,24 +123,6 @@ def nuc_grad_method(mf):
     from nest.grad.aocscf import Gradients
 
     return Gradients(mf)
-
-
-class _AverageOccupationDF(df_jk._DFHF):
-    # PySCF's DF wrapper selects the ordinary ROKS gradient by default.
-    nuc_grad_method = nuc_grad_method
-    Gradients = nuc_grad_method
-
-
-def density_fit(mf, auxbasis=None, with_df=None, only_dfj=False):
-    fitted = df_jk.density_fit(mf, auxbasis, with_df, only_dfj)
-    if isinstance(fitted, _AverageOccupationDF):
-        return fitted
-    return lib.view(fitted, lib.replace_class(type(fitted), df_jk._DFHF, _AverageOccupationDF))
-
-
-def to_gpu(mf):
-    from nest.gpu.aocscf import AverageOccupationROKS as GPUAverageOccupationROKS
-    return lib.to_gpu(mf, out=GPUAverageOccupationROKS(mf.mol, xc=mf.xc))
 
 
 def dump_flags(mf, verbose=None):
@@ -181,6 +148,10 @@ class AverageOccupationROKS(dft.roks.ROKS):
 
     _keys = {'e_avg_occ'}
 
+    def to_gpu(self):
+        from nest.gpu.aocscf import AverageOccupationROKS as GPUAverageOccupationROKS
+        return lib.to_gpu(self, out=GPUAverageOccupationROKS(self.mol, xc=self.xc))
+
     def _finalize(self):
         # PySCF's SCF driver needs energy_tot() to remain the average-occupation
         # energy during iterations and convergence checks.
@@ -195,13 +166,10 @@ class AverageOccupationROKS(dft.roks.ROKS):
     get_veff = get_veff
     gen_response = gen_response
     newton = newton
-    density_fit = density_fit
     nuc_grad_method = nuc_grad_method
     Gradients = nuc_grad_method
     dump_flags = dump_flags
     check_sanity = check_sanity
-    to_gpu = to_gpu
-
 
 class SymAdaptedAverageOccupationROKS(dft.rks_symm.SymAdaptedROKS):
     """Symmetry-adapted average-occupation ROKS."""
@@ -218,7 +186,6 @@ class SymAdaptedAverageOccupationROKS(dft.rks_symm.SymAdaptedROKS):
     get_veff = get_veff
     gen_response = gen_response
     newton = newton
-    density_fit = density_fit
     nuc_grad_method = nuc_grad_method
     Gradients = nuc_grad_method
     dump_flags = dump_flags
@@ -238,8 +205,6 @@ def average_occ(mf):
         raise TypeError('average_occ() requires a ROKS or SymAdaptedROKS object')
     if isinstance(mf, newton_ah._CIAH_SOSCF):
         cls = lib.replace_class(cls, newton_ah._SecondOrderROHF, SecondOrderAverageOccupationROKS)
-    if isinstance(mf, df_jk._DFHF):
-        cls = lib.replace_class(cls, df_jk._DFHF, _AverageOccupationDF)
     averaged = lib.view(mf, cls)
     if isinstance(mf, newton_ah._CIAH_SOSCF):
         averaged._scf = average_occ(mf._scf)
