@@ -19,8 +19,8 @@ from gpu4pyscf import dft
 from gpu4pyscf.df import df_jk
 from gpu4pyscf.lib import logger, utils
 from gpu4pyscf.lib.cupy_helper import add_sparse, contract, tag_array
-from gpu4pyscf.tdscf._lr_eig import eigh as lr_eigh
-from gpu4pyscf.tdscf.rhf import TDBase, TDA
+from gpu4pyscf.tdscf.rhf import TDBase
+from nest.gpu._lr_eig import eigh as lr_eigh
 from nest.nttda.nttda import NTTDA as CPU_NTTDA, _sc_vector_slices
 
 
@@ -560,11 +560,11 @@ def gen_vind_sc(td):
     def vind(zs):
         time0 = time1 = (logger.process_clock(), logger.perf_counter())
         zs = cp.asarray(zs)  # (nstates, ndim)
-        zs_co = zs[:, slices['CO(1)']].reshape(-1, ncs, nos)
-        zs_cv = zs[:, slices['CV(1)']].reshape(-1, ncs, nvs)
-        zs_oo = zs[:, slices['OO(1)']].reshape(-1, 1)
-        zs_ov = zs[:, slices['OV(1)']].reshape(-1, nos, nvs)
-        zs_cv0 = zs[:, slices['CV(0)']].reshape(-1, ncs, nvs)
+        zs_co = zs[:, slices['CO(1)']].reshape(len(zs), ncs, nos)
+        zs_cv = zs[:, slices['CV(1)']].reshape(len(zs), ncs, nvs)
+        zs_oo = zs[:, slices['OO(1)']].reshape(len(zs), 1)
+        zs_ov = zs[:, slices['OV(1)']].reshape(len(zs), nos, nvs)
+        zs_cv0 = zs[:, slices['CV(0)']].reshape(len(zs), ncs, nvs)
         right = cp.concatenate((orbcs.conj(), orbos.conj()), axis=1)
         core = slice(None, ncs)
         open_ = slice(ncs, None)
@@ -865,7 +865,16 @@ class NTTDA(TDBase):
         super().__init__(mf)
 
     dump_flags = CPU_NTTDA.dump_flags
-    get_precond = TDA.get_precond
+
+    def get_precond(self, hdiag):
+        def precond(x, e, *args):
+            # Davidson passes one shift, but GPU callers can also supply one per row.
+            e = cp.asarray(e)
+            if e.ndim:
+                e = e.reshape(-1, 1)
+            diagd = hdiag - (e - self.level_shift)
+            return x / cp.where(abs(diagd) < 1e-8, 1e-8, diagd)
+        return precond
 
     def check_sanity(self):
         CPU_NTTDA.check_sanity(self)
