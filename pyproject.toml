@@ -20,6 +20,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gpu = [
+    "gpu4pyscf-cuda12x",
+]
 dev = [
     "pytest",
     "ruff",
@@ -27,6 +30,10 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+# Run GPU tests explicitly with python -m pytest src/nest/gpu -q.
+addopts = "--ignore=src/nest/gpu"
 
 [tool.ruff]
 line-length = 120

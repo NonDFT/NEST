@@ -100,8 +100,7 @@ Benchmark calculations and validation.
     
 ## Installation
 
-From the repository root, install NEST and its runtime dependencies in editable
-mode:
+From the repository root, install NEST and its runtime dependencies in editable mode:
 
 ```bash
 python -m pip install -e .
@@ -113,8 +112,15 @@ Install the test and lint tools for development:
 python -m pip install -e ".[dev]"
 ```
 
-Importing a feature module registers its methods on the corresponding PySCF
-mean-field objects:
+Install [GPU4PySCF](https://github.com/pyscf/gpu4pyscf) and CuPy for GPU-accelerated calculations.
+
+```bash
+python -m pip install -e ".[gpu]"
+```
+
+## Usage
+
+Importing a feature module registers its methods on the corresponding PySCF mean-field objects.
 
 ```python
 from pyscf import gto
@@ -126,6 +132,8 @@ roks = mol.ROKS(xc="HF")
 sf = uks.SFTDA()
 nt = roks.NTTDA()
 ```
+
+For GPU-accelerated NT-TDA, use `nt_gpu = nt.to_gpu()`.
 
 See [`examples`](examples) for complete calculations.
 

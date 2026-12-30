@@ -1,0 +1,7 @@
+{
+  "reference_model": "roks",
+  "density_fit": true,
+  "auxbasis": "def2-universal-jkfit",
+  "xc": "PBE",
+  "basis": "sto-3g"
+}

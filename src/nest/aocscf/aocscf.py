@@ -148,6 +148,10 @@ class AverageOccupationROKS(dft.roks.ROKS):
 
     _keys = {'e_avg_occ'}
 
+    def to_gpu(self):
+        from nest.gpu.aocscf import AverageOccupationROKS as GPUAverageOccupationROKS
+        return lib.to_gpu(self, out=GPUAverageOccupationROKS(self.mol, xc=self.xc))
+
     def _finalize(self):
         # PySCF's SCF driver needs energy_tot() to remain the average-occupation
         # energy during iterations and convergence checks.
